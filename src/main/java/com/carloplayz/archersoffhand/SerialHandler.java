@@ -1,6 +1,7 @@
 package com.carloplayz.archersoffhand;
 
 import com.carloplayz.archersoffhand.config.ArchersOffhandConfig;
+import com.carloplayz.archersoffhand.utils.ConfigUtils;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
@@ -37,9 +38,9 @@ public class SerialHandler {
             
             // Update the serial ammo list based on weapon type
             if (isHoldingCrossbow) {
-                serialAmmoList = ConfigHandler.findAllAmmoSlotsForCrossbow(player, cfg.crossbowAmmoType);
+                serialAmmoList = ConfigUtils.findAllAmmoSlotsForCrossbow(player, cfg.crossbowAmmoType);
             } else {
-                serialAmmoList = ItemFinder.findAllArrowSlots(player);
+                serialAmmoList = com.carloplayz.archersoffhand.utils.ItemFinderUtils.findAllSpecialArrowSlots(player);
             }
             
             // If we have items and the current index is out of bounds, reset it
@@ -51,30 +52,29 @@ public class SerialHandler {
         }
     }
 
-    public boolean handleAmmoConsumption(MinecraftClient client, PlayerEntity player, ArchersOffhandConfig cfg, boolean isHoldingCrossbow) {
+    public boolean shouldHandleAmmoConsumption(MinecraftClient client, PlayerEntity player, ArchersOffhandConfig cfg, boolean isHoldingCrossbow) {
         ItemStack currentOffhand = player.getOffHandStack();
         if (!currentOffhand.isEmpty()) {
             int currentCount = currentOffhand.getCount();
-            // If the stack count has decreased, move to next serial item
+            // If the stack count has decreased, we should move to next serial item
             if (currentCount < previousOffhandCount) {
                 if (cfg.debugLogging) {
-                    OffhandHandler.sendDebugMessage(client, "[Serial] Ammo count decreased (" + previousOffhandCount + " -> " + currentCount + "), moving to next serial ammo (index: " + (currentSerialIndex + 1) + ")");
+                    com.carloplayz.archersoffhand.utils.InventoryUtils.sendDebugMessage(client, "[Serial] Ammo count decreased (" + previousOffhandCount + " -> " + currentCount + "), ready to move to next serial ammo (index: " + (currentSerialIndex + 1) + ")");
                 }
                 // Update the serial ammo list to account for any changes in inventory
                 if (isHoldingCrossbow) {
-                    serialAmmoList = ConfigHandler.findAllAmmoSlotsForCrossbow(player, cfg.crossbowAmmoType);
+                    serialAmmoList = ConfigUtils.findAllAmmoSlotsForCrossbow(player, cfg.crossbowAmmoType);
+                    // Clear cache if enabled to get fresh data
+                    if (cfg.enableInventoryCache) {
+                        com.carloplayz.archersoffhand.utils.ItemFinderUtils.clearCacheForPlayer(player);
+                    }
                 } else {
-                    serialAmmoList = ItemFinder.findAllArrowSlots(player);
+                    serialAmmoList = com.carloplayz.archersoffhand.utils.ItemFinderUtils.findAllSpecialArrowSlots(player);
+                    // Clear cache if enabled to get fresh data
+                    if (cfg.enableInventoryCache) {
+                        com.carloplayz.archersoffhand.utils.ItemFinderUtils.clearCacheForPlayer(player);
+                    }
                 }
-                // Perform serial selection without updating the original item slot
-                // This will automatically increment the index when an item is found
-                if (isHoldingCrossbow) {
-                    OffhandHandler.moveAmmoToOffhandForCrossbowNoUpdate(client, player, cfg);
-                } else {
-                    OffhandHandler.moveArrowsToOffhandNoUpdate(client, player, cfg);
-                }
-                // Update the count to the new stack count
-                previousOffhandCount = player.getOffHandStack().getCount();
                 
                 return true;
             } else if (currentCount > previousOffhandCount) {
@@ -87,6 +87,22 @@ public class SerialHandler {
         }
         
         return false;
+    }
+    
+    public void performAmmoConsumption(MinecraftClient client, PlayerEntity player, ArchersOffhandConfig cfg, boolean isHoldingCrossbow) {
+        // Perform serial selection without updating the original item slot
+        // This will automatically increment the index when an item is found
+        if (isHoldingCrossbow) {
+            OffhandHandler.moveAmmoToOffhandForCrossbowNoUpdate(client, player, cfg);
+        } else {
+            OffhandHandler.moveArrowsToOffhandNoUpdate(client, player, cfg);
+        }
+        // Update the count to the new stack count
+        previousOffhandCount = player.getOffHandStack().getCount();
+    }
+    
+    public boolean isReadyForConsumption() {
+        return offhandSetForSerial;
     }
 
     public boolean isTrackingSerial() {

@@ -56,28 +56,18 @@ public class KeyBindingManager {
     }
 
     private static void toggleCrossbowAmmoType(MinecraftClient client) {
-        if (client.player == null) return;
+        if (client == null || client.player == null) return;
 
         ArchersOffhandConfig config = ConfigManager.CONFIG;
-        if (config == null) return;
+        if (config == null) {
+            ArchersOffhand.LOGGER.warn("[KeyBindingManager] Config is null when toggling crossbow ammo type");
+            return;
+        }
 
         // Cycle through ammo types: ARROWS -> ROCKETS -> AUTO -> ARROWS...
         CrossbowAmmoType current = config.crossbowAmmoType;
-        CrossbowAmmoType next;
+        CrossbowAmmoType next = getNextCrossbowAmmoType(current);
         
-        switch (current) {
-            case ARROWS:
-                next = CrossbowAmmoType.ROCKETS;
-                break;
-            case ROCKETS:
-                next = CrossbowAmmoType.AUTO;
-                break;
-            case AUTO:
-            default:
-                next = CrossbowAmmoType.ARROWS;
-                break;
-        }
-
         config.crossbowAmmoType = next;
         ConfigManager.save();
 
@@ -88,28 +78,18 @@ public class KeyBindingManager {
     }
 
     private static void toggleAmmoMode(MinecraftClient client) {
-        if (client.player == null) return;
+        if (client == null || client.player == null) return;
 
         ArchersOffhandConfig config = ConfigManager.CONFIG;
-        if (config == null) return;
+        if (config == null) {
+            ArchersOffhand.LOGGER.warn("[KeyBindingManager] Config is null when toggling ammo mode");
+            return;
+        }
 
         // Cycle through ammo modes: REGULAR -> SHUFFLE -> SERIAL -> REGULAR...
         ArchersOffhandConfig.AmmoSwitchMode current = config.ammoMode;
-        ArchersOffhandConfig.AmmoSwitchMode next;
+        ArchersOffhandConfig.AmmoSwitchMode next = getNextAmmoMode(current);
         
-        switch (current) {
-            case REGULAR:
-                next = ArchersOffhandConfig.AmmoSwitchMode.SHUFFLE;
-                break;
-            case SHUFFLE:
-                next = ArchersOffhandConfig.AmmoSwitchMode.SERIAL;
-                break;
-            case SERIAL:
-            default:
-                next = ArchersOffhandConfig.AmmoSwitchMode.REGULAR;
-                break;
-        }
-
         config.ammoMode = next;
         ConfigManager.save();
 
@@ -117,6 +97,36 @@ public class KeyBindingManager {
         String modeName = getAmmoModeName(next);
         Text message = Text.translatable("message.archersoffhand.ammo_mode_set", modeName).formatted(net.minecraft.util.Formatting.GOLD);
         client.player.sendMessage(message, true);
+    }
+    
+    /**
+     * Get the next crossbow ammo type in the cycle
+     */
+    private static CrossbowAmmoType getNextCrossbowAmmoType(CrossbowAmmoType current) {
+        switch (current) {
+            case ARROWS:
+                return CrossbowAmmoType.ROCKETS;
+            case ROCKETS:
+                return CrossbowAmmoType.AUTO;
+            case AUTO:
+            default:
+                return CrossbowAmmoType.ARROWS;
+        }
+    }
+    
+    /**
+     * Get the next ammo mode in the cycle
+     */
+    private static ArchersOffhandConfig.AmmoSwitchMode getNextAmmoMode(ArchersOffhandConfig.AmmoSwitchMode current) {
+        switch (current) {
+            case REGULAR:
+                return ArchersOffhandConfig.AmmoSwitchMode.SHUFFLE;
+            case SHUFFLE:
+                return ArchersOffhandConfig.AmmoSwitchMode.SERIAL;
+            case SERIAL:
+            default:
+                return ArchersOffhandConfig.AmmoSwitchMode.REGULAR;
+        }
     }
 
     private static void openConfigMenu(MinecraftClient client) {

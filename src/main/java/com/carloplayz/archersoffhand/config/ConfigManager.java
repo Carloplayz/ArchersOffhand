@@ -7,6 +7,7 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.nio.file.Path;
+import java.nio.file.Files;
 
 /**
  * Simple JSON config manager using Gson. Stores file at config/archersoffhand.json
@@ -19,6 +20,12 @@ public class ConfigManager {
     public static void init() {
         try {
             Path configDir = FabricLoader.getInstance().getConfigDir();
+            
+            // Ensure config directory exists
+            if (!Files.exists(configDir)) {
+                Files.createDirectories(configDir);
+            }
+            
             File file = configDir.resolve(FILE_NAME).toFile();
             if (!file.exists()) {
                 CONFIG = new ArchersOffhandConfig();
@@ -39,6 +46,12 @@ public class ConfigManager {
     public static void save() {
         try {
             Path configDir = FabricLoader.getInstance().getConfigDir();
+            
+            // Ensure config directory exists
+            if (!Files.exists(configDir)) {
+                Files.createDirectories(configDir);
+            }
+            
             File file = configDir.resolve(FILE_NAME).toFile();
             try (FileWriter fw = new FileWriter(file)) {
                 fw.write(GSON.toJson(CONFIG));

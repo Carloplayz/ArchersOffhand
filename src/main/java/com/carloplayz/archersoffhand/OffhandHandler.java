@@ -2,19 +2,23 @@ package com.carloplayz.archersoffhand;
 
 import com.carloplayz.archersoffhand.config.ArchersOffhandConfig;
 import com.carloplayz.archersoffhand.config.ConfigManager;
+import com.carloplayz.archersoffhand.utils.ConfigUtils;
+import com.carloplayz.archersoffhand.utils.InventoryUtils;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.*;
 
-import java.util.ArrayList;
 import java.util.List;
 
 public class OffhandHandler {
     private static boolean hasBowOrCrossbow = false;
     private static boolean healthRestoredRecently = false; // Flag to prevent immediate reactivation after health-based restoration
-    private static int actionDelayCounter = 0;
-    private static final InventoryManager inventoryManager = new InventoryManager();
+    private static int inventoryMovementDelayCounter = 0; // Counter for inventory movement operations
+    private static int inventoryScanDelayCounter = 0;     // Counter for inventory scanning operations  
+    private static int hotbarScanDelayCounter = 0;        // Counter for hotbar scanning operations
+    private static int offhandScanDelayCounter = 0;       // Counter for offhand scanning operations
+    private static int originalItemSlot = -1; // Track original item slot directly in this class instead of using InventoryManager
     
     // Variables for tracking offhand stack size in shuffle mode
     private static int previousOffhandCount = 0;
@@ -34,10 +38,14 @@ public class OffhandHandler {
         });
     }
     
-    // Helper method to send debug messages to in-game chat (client-side only)
     // Static method to allow SerialHandler to access the original item slot
     protected static int getOriginalItemSlotStatic() {
-        return inventoryManager.getOriginalItemSlot();
+        return originalItemSlot;
+    }
+
+    // Static method to set the original item slot from InventoryUtils
+    public static void setOriginalItemSlot(int slot) {
+        originalItemSlot = slot;
     }
 
     // Static method to allow SerialHandler to access the original item slot
@@ -50,16 +58,8 @@ public class OffhandHandler {
         moveAmmoToOffhandForCrossbowInternal(client, player, cfg, false); // Call with updateOriginalSlot = false
     }
 
-    protected static void sendDebugMessage(MinecraftClient client, String message) {
-        if (client.player == null) return;
-        
-        var formattedMessage = net.minecraft.text.Text.literal("[Archer's Offhand] " + message)
-            .formatted(net.minecraft.util.Formatting.GRAY);
-        client.player.sendMessage(formattedMessage, false); // false = not action bar
-    }
-
     private static void tick(MinecraftClient client) {
-        if (!client.isOnThread()) return;
+        if (client == null || !client.isOnThread()) return;
         
         PlayerEntity player = client.player;
         if (player == null || player.getWorld() == null) return;
@@ -67,21 +67,39 @@ public class OffhandHandler {
         ArchersOffhandConfig cfg = ConfigManager.CONFIG;
         if (cfg == null || !cfg.enabled) return;
 
-        // Handle action delay
-        actionDelayCounter++;
-        if (actionDelayCounter < cfg.actionDelayTicks) {
-            return;
-        }
-        actionDelayCounter = 0; // Reset counter
+        // Increment all delay counters
+        inventoryMovementDelayCounter++;
+        inventoryScanDelayCounter++;
+        hotbarScanDelayCounter++;
+        offhandScanDelayCounter++;
 
         ItemStack mainHandStack = player.getMainHandStack();
+        if (mainHandStack.isEmpty()) {
+            // Player is not holding any item in main hand, so check if we need to restore
+            if (hasBowOrCrossbow) {
+                if (cfg.debugLogging) {
+                    InventoryUtils.sendDebugMessage(client, "[Weapon Switch] No longer holding weapon, restoring original items");
+                }
+                hasBowOrCrossbow = false;
+                offhandSetForShuffle = false; // Reset shuffle tracking
+                shuffleOriginalOffhandSlot = -1; // Reset shuffle original offhand slot tracking
+                serialHandler.resetSerialTracking(); // Reset serial tracking
+                // Check movement delay for restoration
+                if (inventoryMovementDelayCounter >= cfg.inventoryMovementDelayTicks) {
+                    restoreOriginalItems(client, player, cfg);
+                    inventoryMovementDelayCounter = 0; // Reset counter after movement
+                }
+            }
+            return;
+        }
+
         boolean isHoldingBow = mainHandStack.getItem() instanceof BowItem;
         boolean isHoldingCrossbow = mainHandStack.getItem() instanceof CrossbowItem;
 
         // Check if we should resume normal operation after health-based restoration
         if (healthRestoredRecently && player.getHealth() > (float)cfg.lowHealthThreshold) {
             if (cfg.debugLogging) {
-                sendDebugMessage(client, "[Health] Health recovered above threshold (" + player.getHealth() + " > " + (float)cfg.lowHealthThreshold + "), re-enabling ammo management");
+                InventoryUtils.sendDebugMessage(client, "[Health] Health recovered above threshold (" + player.getHealth() + " > " + (float)cfg.lowHealthThreshold + "), re-enabling ammo management");
             }
             healthRestoredRecently = false; // Reset the flag when health recovers
         }
@@ -89,9 +107,13 @@ public class OffhandHandler {
         // Check for health-based restoration
         if (cfg.restoreOffhandOnLowHealth && hasBowOrCrossbow && !healthRestoredRecently && player.getHealth() <= (float)cfg.lowHealthThreshold) {
             if (cfg.debugLogging) {
-                sendDebugMessage(client, "[Health] Health dropped below threshold (" + player.getHealth() + "/20), restoring original offhand");
+                InventoryUtils.sendDebugMessage(client, "[Health] Health dropped below threshold (" + player.getHealth() + "/20), restoring original offhand");
             }
-            restoreOriginalItems(client, player, cfg);
+            // Check movement delay for restoration
+            if (inventoryMovementDelayCounter >= cfg.inventoryMovementDelayTicks) {
+                restoreOriginalItems(client, player, cfg);
+                inventoryMovementDelayCounter = 0; // Reset counter after movement
+            }
             hasBowOrCrossbow = false; // Reset the tracking since items are restored
             offhandSetForShuffle = false; // Reset shuffle tracking
             shuffleOriginalOffhandSlot = -1; // Reset shuffle original offhand slot tracking
@@ -102,23 +124,28 @@ public class OffhandHandler {
 
         // Only proceed with normal operations if health-based restoration hasn't happened recently
         if (!healthRestoredRecently) {
-            if (isHoldingBow || isHoldingCrossbow) {
+            if (isHoldingBow || (isHoldingCrossbow && cfg.allowCrossbowSwitching)) {
                 // If not already tracking bow/crossbow, start tracking and move ammo
                 if (!hasBowOrCrossbow) {
                     hasBowOrCrossbow = true;
                     offhandSetForShuffle = false; // Reset shuffle tracking when first starting
-                    shuffleOriginalOffhandSlot = -1; // Reset shuffle original slot tracking
+                    shuffleOriginalOffhandSlot = -1; // Reset shuffle original offhand slot tracking
                     serialHandler.resetSerialTracking(); // Reset serial tracking when first starting
                     
                     if (cfg.debugLogging) {
-                        sendDebugMessage(client, "[" + (isHoldingCrossbow ? "Crossbow" : "Bow") + "] Started tracking, moving ammo to offhand");
+                        InventoryUtils.sendDebugMessage(client, "[" + (isHoldingCrossbow ? "Crossbow" : "Bow") + "] Started tracking, moving ammo to offhand");
                     }
                     if (isHoldingCrossbow) {
-                        moveAmmoToOffhandForCrossbow(client, player, cfg);
+                        // Check inventory movement delay before moving ammo
+                        if (inventoryMovementDelayCounter >= cfg.inventoryMovementDelayTicks) {
+                            moveAmmoToOffhandForCrossbow(client, player, cfg);
+                            inventoryMovementDelayCounter = 0; // Reset the counter after the operation
+                        }
+                        
                         // If in shuffle mode, note the initial stack count and the original offhand slot
                         if (cfg.ammoMode == ArchersOffhandConfig.AmmoSwitchMode.SHUFFLE) {
                             // Capture the original slot where the offhand item was placed
-                            shuffleOriginalOffhandSlot = inventoryManager.getOriginalItemSlot();
+                            shuffleOriginalOffhandSlot = originalItemSlot;
                             ItemStack currentOffhand = player.getOffHandStack();
                             if (!currentOffhand.isEmpty()) {
                                 previousOffhandCount = currentOffhand.getCount();
@@ -130,11 +157,16 @@ public class OffhandHandler {
                             serialHandler.initializeSerialTracking(client, player, cfg, true, true);
                         }
                     } else {
-                        moveArrowsToOffhand(client, player, cfg);
+                        // Check inventory movement delay before moving arrows
+                        if (inventoryMovementDelayCounter >= cfg.inventoryMovementDelayTicks) {
+                            moveArrowsToOffhand(client, player, cfg);
+                            inventoryMovementDelayCounter = 0; // Reset the counter after the operation
+                        }
+                        
                         // If in shuffle mode, note the initial stack count and the original offhand slot
                         if (cfg.ammoMode == ArchersOffhandConfig.AmmoSwitchMode.SHUFFLE) {
                             // Capture the original slot where the offhand item was placed
-                            shuffleOriginalOffhandSlot = inventoryManager.getOriginalItemSlot();
+                            shuffleOriginalOffhandSlot = originalItemSlot;
                             ItemStack currentOffhand = player.getOffHandStack();
                             if (!currentOffhand.isEmpty()) {
                                 previousOffhandCount = currentOffhand.getCount();
@@ -147,24 +179,27 @@ public class OffhandHandler {
                         }
                     }
                 } else {
-                    // Check if we're in shuffle mode and should reshuffle due to ammo consumption
+                    // Check if we're in shuffle mode and should reshuffle due to ammo consumption - this involves movement
                     if (cfg.ammoMode == ArchersOffhandConfig.AmmoSwitchMode.SHUFFLE && offhandSetForShuffle) {
                         ItemStack currentOffhand = player.getOffHandStack();
                         if (!currentOffhand.isEmpty()) {
                             int currentCount = currentOffhand.getCount();
-                            // If the stack count has decreased, reshuffle
+                            // If the stack count has decreased, reshuffle - this is a movement operation
                             if (currentCount < previousOffhandCount) {
-                                if (cfg.debugLogging) {
-                                    sendDebugMessage(client, "[Shuffle] Ammo count decreased (" + previousOffhandCount + " -> " + currentCount + "), reshuffling ammo");
+                                if (inventoryMovementDelayCounter >= cfg.inventoryMovementDelayTicks) { // Check movement delay
+                                    if (cfg.debugLogging) {
+                                        InventoryUtils.sendDebugMessage(client, "[Shuffle] Ammo count decreased (" + previousOffhandCount + " -> " + currentCount + "), reshuffling ammo");
+                                    }
+                                    // Perform reshuffle without updating the original item slot
+                                    if (isHoldingCrossbow) {
+                                        moveAmmoToOffhandForCrossbowNoUpdate(client, player, cfg);
+                                    } else {
+                                        moveArrowsToOffhandNoUpdate(client, player, cfg);
+                                    }
+                                    // Update the count to the new stack count
+                                    previousOffhandCount = player.getOffHandStack().getCount();
+                                    inventoryMovementDelayCounter = 0; // Reset counter after movement
                                 }
-                                // Perform reshuffle without updating the original item slot
-                                if (isHoldingCrossbow) {
-                                    moveAmmoToOffhandForCrossbowNoUpdate(client, player, cfg);
-                                } else {
-                                    moveArrowsToOffhandNoUpdate(client, player, cfg);
-                                }
-                                // Update the count to the new stack count
-                                previousOffhandCount = player.getOffHandStack().getCount();
                             } else if (currentCount > previousOffhandCount) {
                                 // If the count increased, it might be due to player restocking, so update our tracking
                                 previousOffhandCount = currentCount;
@@ -174,27 +209,38 @@ public class OffhandHandler {
                             offhandSetForShuffle = false;
                         }
                     }
-                    // Check if we're in serial mode and should re-serial due to ammo consumption
+                    // Check if we're in serial mode and should re-serial due to ammo consumption - this involves movement
                     else if (cfg.ammoMode == ArchersOffhandConfig.AmmoSwitchMode.SERIAL && serialHandler.isTrackingSerial()) {
-                        serialHandler.handleAmmoConsumption(client, player, cfg, isHoldingCrossbow);
+                        // Check if ammo consumption should happen, then perform if delay allows
+                        if (serialHandler.shouldHandleAmmoConsumption(client, player, cfg, isHoldingCrossbow)) {
+                            // Serial switching also involves movement, so check the movement delay
+                            if (inventoryMovementDelayCounter >= cfg.inventoryMovementDelayTicks) {
+                                serialHandler.performAmmoConsumption(client, player, cfg, isHoldingCrossbow);
+                                inventoryMovementDelayCounter = 0; // Reset counter after movement
+                            }
+                        }
                     }
                 }
             } else {
                 // If was holding bow/crossbow but not anymore, restore original items
                 if (hasBowOrCrossbow) {
                     if (cfg.debugLogging) {
-                        sendDebugMessage(client, "[Weapon Switch] No longer holding bow/crossbow, restoring original items");
+                        InventoryUtils.sendDebugMessage(client, "[Weapon Switch] No longer holding bow/crossbow, restoring original items");
                     }
                     hasBowOrCrossbow = false;
                     offhandSetForShuffle = false; // Reset shuffle tracking
                     shuffleOriginalOffhandSlot = -1; // Reset shuffle original offhand slot tracking
                     serialHandler.resetSerialTracking(); // Reset serial tracking
-                    restoreOriginalItems(client, player, cfg);
+                    // Check movement delay for restoration
+                    if (inventoryMovementDelayCounter >= cfg.inventoryMovementDelayTicks) {
+                        restoreOriginalItems(client, player, cfg);
+                        inventoryMovementDelayCounter = 0; // Reset counter after movement
+                    }
                 }
             }
         } else if (cfg.debugLogging && (isHoldingBow || isHoldingCrossbow)) {
             // Log when we're skipping ammo management due to recent health restoration
-            sendDebugMessage(client, "[" + (isHoldingCrossbow ? "Crossbow" : "Bow") + "] Holding weapon but health-based cooldown active, skipping ammo management");
+            InventoryUtils.sendDebugMessage(client, "[" + (isHoldingCrossbow ? "Crossbow" : "Bow") + "] Holding weapon but health-based cooldown active, skipping ammo management");
         }
     }
 
@@ -205,76 +251,98 @@ public class OffhandHandler {
 
     
     private static void moveArrowsToOffhandInternal(MinecraftClient client, PlayerEntity player, ArchersOffhandConfig cfg, boolean updateOriginalSlot) {
+        if (player == null || client == null || client.interactionManager == null) {
+            ArchersOffhand.LOGGER.warn("[Bow] Invalid client/player state, skipping arrow movement");
+            return;
+        }
+        
         ItemStack currentOffhand = player.getOffHandStack();
         
         // Check shield/totem protection
-        if (!currentOffhand.isEmpty() && ConfigHandler.shouldProtectShieldTotem(cfg, currentOffhand)) {
+        if (!currentOffhand.isEmpty() && ConfigUtils.shouldProtectShieldTotem(cfg, currentOffhand)) {
             if (cfg.debugLogging) {
-                sendDebugMessage(client, "[Bow] Shield/Totem protection: not replacing " + currentOffhand.getItem().getName().getString() + " in offhand");
+                try {
+                    InventoryUtils.sendDebugMessage(client, "[Bow] Shield/Totem protection: not replacing " + currentOffhand.getItem().getName().getString() + " in offhand");
+                } catch (Exception e) {
+                    // Safety fallback if getName() fails
+                    InventoryUtils.sendDebugMessage(client, "[Bow] Shield/Totem protection: not replacing protected item in offhand");
+                }
             }
             return; // Don't move anything if shield/totem protection is active
         }
 
         int arrowSlot = -1;
         
-        // Use appropriate method based on ammo mode
-        switch (cfg.ammoMode) {
-            case SHUFFLE:
-                // Find random special arrow (tipped or spectral) for bow in shuffle mode
-                arrowSlot = ItemFinder.findRandomSpecialArrowSlot(player);
-                break;
-            case SERIAL:
-                // For serial mode, select next arrow in sequence from the tracked list
-                List<Integer> currentSerialList = serialHandler.getSerialAmmoList();
-                int currentIdx = serialHandler.getCurrentSerialIndex();
-                
-                arrowSlot = ItemFinder.findSerialSpecialArrowSlot(player, currentSerialList, currentIdx);
-                
-                // If we couldn't find ammo from the stored list (maybe inventory changed), refresh the list and try again
-                if (arrowSlot == -1) {
-                    List<Integer> refreshedList = ItemFinder.findAllArrowSlots(player); // Refresh the list with current available arrows
-                    serialHandler.setSerialAmmoList(refreshedList); // Update serial handler with refreshed list
-                    if (!refreshedList.isEmpty()) {
-                        // Try again with the refreshed list
-                        arrowSlot = ItemFinder.findSerialSpecialArrowSlot(player, refreshedList, currentIdx);
+        try {
+            // Use appropriate method based on ammo mode
+            switch (cfg.ammoMode) {
+                case SHUFFLE:
+                    // Find random special arrow (tipped or spectral) for bow in shuffle mode
+                    arrowSlot = com.carloplayz.archersoffhand.utils.ItemFinderUtils.findRandomSpecialArrowSlot(player);
+                    break;
+                case SERIAL:
+                    // For serial mode, select next arrow in sequence from the tracked list
+                    List<Integer> currentSerialList = serialHandler.getSerialAmmoList();
+                    int currentIdx = serialHandler.getCurrentSerialIndex();
+                    
+                    arrowSlot = com.carloplayz.archersoffhand.utils.ItemFinderUtils.findSerialSpecialArrowSlot(player, currentSerialList, currentIdx);
+                    
+                    // If we couldn't find ammo from the stored list (maybe inventory changed), refresh the list and try again
+                    if (arrowSlot == -1 && cfg.enableAmmoPrioritization) { // Only refresh if prioritization is enabled
+                        List<Integer> refreshedList = com.carloplayz.archersoffhand.utils.ItemFinderUtils.findAllSpecialArrowSlots(player); // Refresh the list with current available arrows
+                        serialHandler.setSerialAmmoList(refreshedList); // Update serial handler with refreshed list
+                        if (!refreshedList.isEmpty()) {
+                            // Try again with the refreshed list
+                            arrowSlot = com.carloplayz.archersoffhand.utils.ItemFinderUtils.findSerialSpecialArrowSlot(player, refreshedList, currentIdx);
+                        }
                     }
-                }
-                
-                if (arrowSlot != -1) {
-                    // Always increment the serial index when we find and move an item, regardless of updateOriginalSlot
-                    int newIndex = currentIdx + 1;
-                    // If we've gone past the end of the list, loop back to the beginning
-                    if (!currentSerialList.isEmpty() && newIndex >= currentSerialList.size()) {
-                        newIndex = 0;
+                    
+                    if (arrowSlot != -1) {
+                        // Always increment the serial index when we find and move an item, regardless of updateOriginalSlot
+                        int newIndex = currentIdx + 1;
+                        // If we've gone past the end of the list, loop back to the beginning
+                        if (!currentSerialList.isEmpty() && newIndex >= currentSerialList.size()) {
+                            newIndex = 0;
+                        }
+                        serialHandler.setCurrentSerialIndex(newIndex);
                     }
-                    serialHandler.setCurrentSerialIndex(newIndex);
-                }
-                break;
-            case REGULAR:
-            default:
-                // Only use special arrows (tipped or spectral) for bows, never plain arrows
-                arrowSlot = ItemFinder.findAnyArrowSlot(player);
-                break;
+                    break;
+                case REGULAR:
+                default:
+                    // Only use special arrows (tipped or spectral) for bows, never plain arrows
+                    arrowSlot = com.carloplayz.archersoffhand.utils.ItemFinderUtils.findAnyArrowSlot(player);
+                    break;
+            }
+        } catch (Exception e) {
+            ArchersOffhand.LOGGER.error("[Bow] Error during arrow slot finding: " + e.getMessage(), e);
+            return; // Exit if there's an error finding slots
         }
         
         if (arrowSlot != -1) {
+            boolean success = false;
             if (updateOriginalSlot) {
-                inventoryManager.moveItemToOffhand(client, player, arrowSlot);
+                success = InventoryUtils.moveItemToOffhand(client, player, arrowSlot);
             } else {
-                inventoryManager.moveItemToOffhandNoUpdate(client, player, arrowSlot);
+                success = InventoryUtils.moveItemToOffhandNoUpdate(client, player, arrowSlot);
             }
             
-            if (cfg.debugLogging) {
+            if (success && cfg.debugLogging) {
                 // Show detailed message with the specific arrow type found
-                ItemStack arrowStack = player.getInventory().getStack(arrowSlot);
-                String arrowName = arrowStack.getItem().getName().getString();
-                String modeName = cfg.ammoMode.toString().toLowerCase();
-                String updateType = updateOriginalSlot ? "" : " (no slot update)";
-                sendDebugMessage(client, "[Bow - " + modeName + updateType + "] Moved " + arrowName + " to offhand, original item to slot " + arrowSlot);
+                try {
+                    ItemStack arrowStack = player.getInventory().getStack(arrowSlot);
+                    String arrowName = arrowStack.isEmpty() ? "Unknown Arrow" : arrowStack.getItem().getName().getString();
+                    String modeName = cfg.ammoMode.toString().toLowerCase();
+                    String updateType = updateOriginalSlot ? "" : " (no slot update)";
+                    InventoryUtils.sendDebugMessage(client, "[Bow - " + modeName + updateType + "] Moved " + arrowName + " to offhand, original item to slot " + arrowSlot);
+                } catch (Exception e) {
+                    String modeName = cfg.ammoMode.toString().toLowerCase();
+                    String updateType = updateOriginalSlot ? "" : " (no slot update)";
+                    InventoryUtils.sendDebugMessage(client, "[Bow - " + modeName + updateType + "] Moved arrow to offhand, original item to slot " + arrowSlot);
+                }
             }
         } else {
             if (cfg.debugLogging) {
-                sendDebugMessage(client, "[Bow] No arrows found in inventory");
+                InventoryUtils.sendDebugMessage(client, "[Bow] No arrows found in inventory");
             }
         }
     }
@@ -286,119 +354,143 @@ public class OffhandHandler {
 
     
     private static void moveAmmoToOffhandForCrossbowInternal(MinecraftClient client, PlayerEntity player, ArchersOffhandConfig cfg, boolean updateOriginalSlot) {
+        if (player == null || client == null || client.interactionManager == null) {
+            ArchersOffhand.LOGGER.warn("[Crossbow] Invalid client/player state, skipping ammo movement");
+            return;
+        }
+        
         ItemStack currentOffhand = player.getOffHandStack();
         
         // Check shield/totem protection
-        if (!currentOffhand.isEmpty() && ConfigHandler.shouldProtectShieldTotem(cfg, currentOffhand)) {
+        if (!currentOffhand.isEmpty() && ConfigUtils.shouldProtectShieldTotem(cfg, currentOffhand)) {
             if (cfg.debugLogging) {
-                sendDebugMessage(client, "[Crossbow] Shield/Totem protection: not replacing " + currentOffhand.getItem().getName().getString() + " in offhand");
+                try {
+                    InventoryUtils.sendDebugMessage(client, "[Crossbow] Shield/Totem protection: not replacing " + currentOffhand.getItem().getName().getString() + " in offhand");
+                } catch (Exception e) {
+                    // Safety fallback if getName() fails
+                    InventoryUtils.sendDebugMessage(client, "[Crossbow] Shield/Totem protection: not replacing protected item in offhand");
+                }
             }
             return; // Don't move anything if shield/totem protection is active
         }
 
         int ammoSlot = -1;
         
-        // Use appropriate method based on ammo mode
-        switch (cfg.ammoMode) {
-            case SHUFFLE:
-                ammoSlot = ConfigHandler.findRandomAmmoSlotForCrossbow(player, cfg.crossbowAmmoType);
-                break;
-            case SERIAL:
-                // For serial mode, select next ammo in sequence from the tracked list
-                List<Integer> currentSerialList = serialHandler.getSerialAmmoList();
-                int currentIdx = serialHandler.getCurrentSerialIndex();
-                
-                ammoSlot = ConfigHandler.findSerialAmmoSlotForCrossbow(player, cfg.crossbowAmmoType, currentSerialList, currentIdx);
-                
-                // If we couldn't find ammo from the stored list (maybe inventory changed), refresh the list and try again
-                if (ammoSlot == -1) {
-                    List<Integer> refreshedList = ConfigHandler.findAllAmmoSlotsForCrossbow(player, cfg.crossbowAmmoType); // Refresh the list with current available ammo
-                    serialHandler.setSerialAmmoList(refreshedList); // Update serial handler with refreshed list
-                    if (!refreshedList.isEmpty()) {
-                        // Try again with the refreshed list
-                        ammoSlot = ConfigHandler.findSerialAmmoSlotForCrossbow(player, cfg.crossbowAmmoType, refreshedList, currentIdx);
+        try {
+            // Use appropriate method based on ammo mode
+            switch (cfg.ammoMode) {
+                case SHUFFLE:
+                    ammoSlot = ConfigUtils.findRandomAmmoSlotForCrossbow(player, cfg.crossbowAmmoType);
+                    break;
+                case SERIAL:
+                    // For serial mode, select next ammo in sequence from the tracked list
+                    List<Integer> currentSerialList = serialHandler.getSerialAmmoList();
+                    int currentIdx = serialHandler.getCurrentSerialIndex();
+                    
+                    ammoSlot = ConfigUtils.findSerialAmmoSlotForCrossbow(player, cfg.crossbowAmmoType, currentSerialList, currentIdx);
+                    
+                    // If we couldn't find ammo from the stored list (maybe inventory changed), refresh the list and try again
+                    if (ammoSlot == -1 && cfg.enableAmmoPrioritization) { // Only refresh if prioritization is enabled
+                        List<Integer> refreshedList = ConfigUtils.findAllAmmoSlotsForCrossbow(player, cfg.crossbowAmmoType); // Refresh the list with current available ammo
+                        serialHandler.setSerialAmmoList(refreshedList); // Update serial handler with refreshed list
+                        if (!refreshedList.isEmpty()) {
+                            // Try again with the refreshed list
+                            ammoSlot = ConfigUtils.findSerialAmmoSlotForCrossbow(player, cfg.crossbowAmmoType, refreshedList, currentIdx);
+                        }
                     }
-                }
-                
-                if (ammoSlot != -1) {
-                    // Always increment the serial index when we find and move an item, regardless of updateOriginalSlot
-                    int newIndex = currentIdx + 1;
-                    // If we've gone past the end of the list, loop back to the beginning
-                    if (!currentSerialList.isEmpty() && newIndex >= currentSerialList.size()) {
-                        newIndex = 0;
+                    
+                    if (ammoSlot != -1) {
+                        // Always increment the serial index when we find and move an item, regardless of updateOriginalSlot
+                        int newIndex = currentIdx + 1;
+                        // If we've gone past the end of the list, loop back to the beginning
+                        if (!currentSerialList.isEmpty() && newIndex >= currentSerialList.size()) {
+                            newIndex = 0;
+                        }
+                        serialHandler.setCurrentSerialIndex(newIndex);
                     }
-                    serialHandler.setCurrentSerialIndex(newIndex);
-                }
-                break;
-            case REGULAR:
-            default:
-                // For crossbows: 
-                // - ROCKETS mode: ONLY use explosive rockets (with firework stars), no plain rockets
-                // - ARROWS mode: ONLY use special arrows (tipped/spectral), never plain arrows
-                // - AUTO mode: explosive rockets first, then special arrows as fallback (never plain ammo)
-                ammoSlot = ConfigHandler.findAmmoSlotForCrossbow(player, cfg.crossbowAmmoType);
-                break;
+                    break;
+                case REGULAR:
+                default:
+                    // For crossbows: 
+                    // - ROCKETS mode: ONLY use explosive rockets (with firework stars), no plain rockets
+                    // - ARROWS mode: ONLY use special arrows (tipped/spectral), never plain arrows
+                    // - AUTO mode: explosive rockets first, then special arrows as fallback (never plain ammo)
+                    ammoSlot = ConfigUtils.findAmmoSlotForCrossbow(player, cfg.crossbowAmmoType);
+                    break;
+            }
+        } catch (Exception e) {
+            ArchersOffhand.LOGGER.error("[Crossbow] Error during ammo slot finding: " + e.getMessage(), e);
+            return; // Exit if there's an error finding slots
         }
         
         if (ammoSlot != -1) {
             // Determine what type of ammo we're moving for messaging
-            String itemTranslationKey = player.getInventory().getStack(ammoSlot).getItem().getTranslationKey();
-            String ammoType = itemTranslationKey.contains("firework_rocket") ? "rockets" : "arrows";
-            
-            if (updateOriginalSlot) {
-                inventoryManager.moveItemToOffhand(client, player, ammoSlot);
-            } else {
-                inventoryManager.moveItemToOffhandNoUpdate(client, player, ammoSlot);
+            String ammoType = "unknown";
+            try {
+                String itemTranslationKey = player.getInventory().getStack(ammoSlot).getItem().getTranslationKey();
+                ammoType = itemTranslationKey != null && itemTranslationKey.contains("firework_rocket") ? "rockets" : "arrows";
+            } catch (Exception e) {
+                ammoType = "ammo"; // Fallback
             }
             
-            if (cfg.debugLogging) {
+            boolean success = false;
+            if (updateOriginalSlot) {
+                success = InventoryUtils.moveItemToOffhand(client, player, ammoSlot);
+            } else {
+                success = InventoryUtils.moveItemToOffhandNoUpdate(client, player, ammoSlot);
+            }
+            
+            if (success && cfg.debugLogging) {
                 String modeName = cfg.ammoMode.toString().toLowerCase();
                 String updateType = updateOriginalSlot ? "" : " (no slot update)";
-                sendDebugMessage(client, "[Crossbow - " + modeName + updateType + "] Moved " + ammoType + " to offhand, original item to slot " + ammoSlot);
+                InventoryUtils.sendDebugMessage(client, "[Crossbow - " + modeName + updateType + "] Moved " + ammoType + " to offhand, original item to slot " + ammoSlot);
             }
         } else {
             if (cfg.debugLogging) {
-                sendDebugMessage(client, "[Crossbow] No rockets or arrows found in inventory");
+                InventoryUtils.sendDebugMessage(client, "[Crossbow] No rockets or arrows found in inventory");
             }
         }
     }
 
     private static void restoreOriginalItems(MinecraftClient client, PlayerEntity player, ArchersOffhandConfig cfg) {
-        if (cfg.ammoMode == ArchersOffhandConfig.AmmoSwitchMode.SHUFFLE && shuffleOriginalOffhandSlot != -1) {
-            // In shuffle mode, use the specifically tracked original offhand slot
-            // We need to manually restore from the specific slot
-            restoreFromSpecificSlot(client, player, shuffleOriginalOffhandSlot);
-            
-            if (cfg.debugLogging) {
-                sendDebugMessage(client, "[Restoration - Shuffle] Restored original offhand item from slot " + shuffleOriginalOffhandSlot);
-            }
-        } else if (cfg.ammoMode == ArchersOffhandConfig.AmmoSwitchMode.SERIAL && serialHandler.getSerialOriginalOffhandSlot() != -1) {
-            // In serial mode, use the specifically tracked original offhand slot
-            // We need to manually restore from the specific slot
-            restoreFromSpecificSlot(client, player, serialHandler.getSerialOriginalOffhandSlot());
-            
-            if (cfg.debugLogging) {
-                sendDebugMessage(client, "[Restoration - Serial] Restored original offhand item from slot " + serialHandler.getSerialOriginalOffhandSlot());
-            }
-        } else {
-            // For regular mode, use the existing restoration method
-            // Capture the original slot before restoration happens
-            int originalSlot = inventoryManager.getOriginalItemSlot();
-            
-            inventoryManager.restoreOriginalItem(client, player);
-            
-            if (cfg.debugLogging) {
+        if (client == null || player == null) {
+            ArchersOffhand.LOGGER.warn("[Restoration] Invalid client/player state, skipping restoration");
+            return;
+        }
+        
+        try {
+            if (cfg.ammoMode == ArchersOffhandConfig.AmmoSwitchMode.SHUFFLE && shuffleOriginalOffhandSlot != -1) {
+                // In shuffle mode, use the specifically tracked original offhand slot
+                // We need to manually restore from the specific slot
+                boolean success = InventoryUtils.restoreOriginalItem(client, player, shuffleOriginalOffhandSlot);
+                
+                if (success && cfg.debugLogging) {
+                    InventoryUtils.sendDebugMessage(client, "[Restoration - Shuffle] Restored original offhand item from slot " + shuffleOriginalOffhandSlot);
+                }
+            } else if (cfg.ammoMode == ArchersOffhandConfig.AmmoSwitchMode.SERIAL && serialHandler.getSerialOriginalOffhandSlot() != -1) {
+                // In serial mode, use the specifically tracked original offhand slot
+                // We need to manually restore from the specific slot
+                boolean success = InventoryUtils.restoreOriginalItem(client, player, serialHandler.getSerialOriginalOffhandSlot());
+                
+                if (success && cfg.debugLogging) {
+                    InventoryUtils.sendDebugMessage(client, "[Restoration - Serial] Restored original offhand item from slot " + serialHandler.getSerialOriginalOffhandSlot());
+                }
+            } else {
+                // For regular mode, use the existing restoration method
+                // Capture the original slot before restoration happens
+                int originalSlot = originalItemSlot;
+                
                 if (originalSlot != -1) {
-                    sendDebugMessage(client, "[Restoration] Restored original offhand item and ammo back to inventory slot " + originalSlot);
-                } else {
-                    sendDebugMessage(client, "[Restoration] Restored original offhand item (no previous item to restore)");
+                    boolean success = InventoryUtils.restoreOriginalItem(client, player, originalSlot);
+                    if (success && cfg.debugLogging) {
+                        InventoryUtils.sendDebugMessage(client, "[Restoration] Restored original offhand item and ammo back to inventory slot " + originalSlot);
+                    }
+                } else if (cfg.debugLogging) {
+                    InventoryUtils.sendDebugMessage(client, "[Restoration] Restored original offhand item (no previous item to restore)");
                 }
             }
+        } catch (Exception e) {
+            ArchersOffhand.LOGGER.error("[Restoration] Error during item restoration: " + e.getMessage(), e);
         }
-    }
-    
-    // Helper method to restore from a specific slot (for shuffle mode)
-    private static void restoreFromSpecificSlot(MinecraftClient client, PlayerEntity player, int slot) {
-        inventoryManager.restoreFromSpecificSlot(client, player, slot);
     }
 }

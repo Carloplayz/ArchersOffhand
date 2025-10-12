@@ -10,7 +10,6 @@ import java.util.List;
 public class ArchersOffhandConfig {
     // General
     public boolean enabled = true;
-    public int actionDelayTicks = 8; // default 8 ticks (0.4s)
     public int cooldownTicks = 10; // configurable cooldown to prevent scanning every tick
     public int scanIntervalTicks = 5; // default scan interval
     public int cacheTTL = 20; // cache time-to-live in ticks
@@ -21,6 +20,18 @@ public class ArchersOffhandConfig {
     public OperationMode operationMode = OperationMode.NORMAL;
     public AmmoSwitchMode ammoMode = AmmoSwitchMode.REGULAR; // ammo switching mode
     public CrossbowAmmoType crossbowAmmoType = CrossbowAmmoType.AUTO; // whether to use arrows or rockets with crossbow
+    
+    // Additional options that need to be added to the config system
+    public boolean enableInventoryCache = true; // whether to enable inventory caching for performance
+    public boolean allowCrossbowSwitching = true; // whether to allow switching between different crossbow ammunition types
+    public boolean enableAmmoPrioritization = true; // whether to enable ammo prioritization
+    public boolean enableQuickSwitch = false; // whether to enable quick switching when ammo runs low
+    
+    // Advanced delay settings (in Advanced category)
+    public int inventoryMovementDelayTicks = 1; // Delay for moving items to/from offhand (default 1 tick, can be 0 for singleplayer)
+    public int inventoryScanDelayTicks = 5;    // Delay for full inventory scanning operations
+    public int hotbarScanDelayTicks = 10;      // Delay for hotbar scanning operations
+    public int offhandScanDelayTicks = 3;      // Delay for offhand slot scanning operations
 
     // Ammo priority (by preference object, top = highest priority)
     public List<ArrowPreference> arrowPriority = new ArrayList<>();
