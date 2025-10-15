@@ -168,6 +168,60 @@ public class ArchersOffhandConfigScreen {
                 .controller(opt -> IntegerSliderControllerBuilder.create(opt).range(1, 40).step(1))
                 .build();
 
+        Option<Boolean> enableSoundCuesOption = Option.createBuilder(Boolean.class)
+                .name(Text.literal("Enable Sound Cues"))
+                .description(OptionDescription.of(
+                    Text.literal("Enable audio feedback when ammo switches occur")
+                ))
+                .binding(
+                    true, // default value
+                    () -> ConfigManager.CONFIG.enableSoundCues,
+                    val -> ConfigManager.CONFIG.enableSoundCues = val
+                )
+                .controller(BooleanControllerBuilder::create)
+                .build();
+
+        Option<Integer> lowArrowThresholdOption = Option.createBuilder(Integer.class)
+                .name(Text.literal("Low Arrow Threshold"))
+                .description(OptionDescription.of(
+                    Text.literal("Number of arrows remaining when to show low ammo alert"),
+                    Text.literal("Alert triggers when arrow count drops to this number or below")
+                ))
+                .binding(
+                    5, // default value
+                    () -> ConfigManager.CONFIG.lowArrowThreshold,
+                    val -> ConfigManager.CONFIG.lowArrowThreshold = val
+                )
+                .controller(opt -> IntegerSliderControllerBuilder.create(opt).range(1, 50).step(1))
+                .build();
+
+        Option<Integer> lowRocketThresholdOption = Option.createBuilder(Integer.class)
+                .name(Text.literal("Low Rocket Threshold"))
+                .description(OptionDescription.of(
+                    Text.literal("Number of rockets remaining when to show low ammo alert"),
+                    Text.literal("Alert triggers when rocket count drops to this number or below")
+                ))
+                .binding(
+                    3, // default value
+                    () -> ConfigManager.CONFIG.lowRocketThreshold,
+                    val -> ConfigManager.CONFIG.lowRocketThreshold = val
+                )
+                .controller(opt -> IntegerSliderControllerBuilder.create(opt).range(1, 50).step(1))
+                .build();
+
+        Option<Boolean> enableLowAmmoWarningsOption = Option.createBuilder(Boolean.class)
+                .name(Text.literal("Enable Low Ammo Warnings"))
+                .description(OptionDescription.of(
+                    Text.literal("Enable alerts when arrow/rocket count drops below configured thresholds")
+                ))
+                .binding(
+                    true, // default value
+                    () -> ConfigManager.CONFIG.enableLowAmmoWarnings,
+                    val -> ConfigManager.CONFIG.enableLowAmmoWarnings = val
+                )
+                .controller(BooleanControllerBuilder::create)
+                .build();
+
         // Additional options
         Option<Boolean> enableInventoryCacheOption = Option.createBuilder(Boolean.class)
                 .name(Text.literal("Enable Inventory Cache"))
@@ -235,6 +289,10 @@ public class ArchersOffhandConfigScreen {
                 .option(inventoryScanDelayOption)
                 .option(hotbarScanDelayOption)
                 .option(offhandScanDelayOption)
+                .option(enableSoundCuesOption)
+                .option(enableLowAmmoWarningsOption)
+                .option(lowArrowThresholdOption)
+                .option(lowRocketThresholdOption)
                 .build();
 
         // Create the GUI

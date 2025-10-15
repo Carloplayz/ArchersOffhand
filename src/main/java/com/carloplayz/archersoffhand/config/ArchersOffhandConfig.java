@@ -32,6 +32,13 @@ public class ArchersOffhandConfig {
     public int inventoryScanDelayTicks = 5;    // Delay for full inventory scanning operations
     public int hotbarScanDelayTicks = 10;      // Delay for hotbar scanning operations
     public int offhandScanDelayTicks = 3;      // Delay for offhand slot scanning operations
+    
+    // Advanced settings (in Advanced category)
+    public boolean enableSoundCues = true;      // Enable audio feedback for ammo switches
+    public boolean enableLowAmmoWarnings = true; // Enable low ammo depletion alerts
+    public int lowArrowThreshold = 5;           // Global threshold for arrow depletion alerts
+    public int lowRocketThreshold = 3;          // Global threshold for rocket depletion alerts
+    public boolean globalToggleEnabled = true;  // Global toggle status for the mod
 
     // Ammo priority (by preference object, top = highest priority)
     public List<ArrowPreference> arrowPriority = new ArrayList<>();

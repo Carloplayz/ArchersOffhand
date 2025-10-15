@@ -14,6 +14,7 @@ public class KeyBindingManager {
     private static KeyBinding toggleCrossbowAmmo;
     private static KeyBinding toggleAmmoMode;
     private static KeyBinding openConfigMenu;
+    private static KeyBinding toggleGlobalMod;
 
     public static void initialize() {
         // Keybind to toggle between arrows/rockets/auto for crossbows
@@ -39,6 +40,14 @@ public class KeyBindingManager {
                 GLFW.GLFW_KEY_O,
                 "category.archersoffhand"
         ));
+        
+        // Keybind to toggle the entire mod on/off
+        toggleGlobalMod = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.archersoffhand.toggle_global",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_M,
+                "category.archersoffhand"
+        ));
     }
 
     public static void onClientTick(MinecraftClient client) {
@@ -52,6 +61,10 @@ public class KeyBindingManager {
 
         while (openConfigMenu.wasPressed()) {
             openConfigMenu(client);
+        }
+        
+        while (toggleGlobalMod.wasPressed()) {
+            toggleGlobalMod(client);
         }
     }
 
@@ -162,5 +175,22 @@ public class KeyBindingManager {
             default:
                 return mode.toString();
         }
+    }
+    
+    private static void toggleGlobalMod(MinecraftClient client) {
+        if (client.player == null) return;
+
+        ArchersOffhandConfig config = ConfigManager.CONFIG;
+        if (config == null) return;
+
+        // Toggle the global mod status
+        config.globalToggleEnabled = !config.globalToggleEnabled;
+        ConfigManager.save();
+
+        // Send colorful action bar message to player
+        String status = config.globalToggleEnabled ? "ENABLED" : "DISABLED";
+        Text message = Text.translatable("message.archersoffhand.global_toggle", status)
+            .formatted(net.minecraft.util.Formatting.GREEN);
+        client.player.sendMessage(message, true);
     }
 }

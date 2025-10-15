@@ -65,7 +65,7 @@ public class OffhandHandler {
         if (player == null || player.getWorld() == null) return;
 
         ArchersOffhandConfig cfg = ConfigManager.CONFIG;
-        if (cfg == null || !cfg.enabled) return;
+        if (cfg == null || !cfg.enabled || !cfg.globalToggleEnabled) return; // Respect global toggle
 
         // Increment all delay counters
         inventoryMovementDelayCounter++;
@@ -242,6 +242,9 @@ public class OffhandHandler {
             // Log when we're skipping ammo management due to recent health restoration
             InventoryUtils.sendDebugMessage(client, "[" + (isHoldingCrossbow ? "Crossbow" : "Bow") + "] Holding weapon but health-based cooldown active, skipping ammo management");
         }
+        
+        // Check for low ammo alerts after all operations
+        checkLowAmmoAlerts(client, player, cfg);
     }
 
     private static void moveArrowsToOffhand(MinecraftClient client, PlayerEntity player, ArchersOffhandConfig cfg) {
@@ -326,18 +329,23 @@ public class OffhandHandler {
                 success = InventoryUtils.moveItemToOffhandNoUpdate(client, player, arrowSlot);
             }
             
-            if (success && cfg.debugLogging) {
-                // Show detailed message with the specific arrow type found
-                try {
-                    ItemStack arrowStack = player.getInventory().getStack(arrowSlot);
-                    String arrowName = arrowStack.isEmpty() ? "Unknown Arrow" : arrowStack.getItem().getName().getString();
-                    String modeName = cfg.ammoMode.toString().toLowerCase();
-                    String updateType = updateOriginalSlot ? "" : " (no slot update)";
-                    InventoryUtils.sendDebugMessage(client, "[Bow - " + modeName + updateType + "] Moved " + arrowName + " to offhand, original item to slot " + arrowSlot);
-                } catch (Exception e) {
-                    String modeName = cfg.ammoMode.toString().toLowerCase();
-                    String updateType = updateOriginalSlot ? "" : " (no slot update)";
-                    InventoryUtils.sendDebugMessage(client, "[Bow - " + modeName + updateType + "] Moved arrow to offhand, original item to slot " + arrowSlot);
+            if (success) {
+                // Play sound cue if enabled
+                playSwitchSound(client, "arrow");
+                
+                if (cfg.debugLogging) {
+                    // Show detailed message with the specific arrow type found
+                    try {
+                        ItemStack arrowStack = player.getInventory().getStack(arrowSlot);
+                        String arrowName = arrowStack.isEmpty() ? "Unknown Arrow" : arrowStack.getItem().getName().getString();
+                        String modeName = cfg.ammoMode.toString().toLowerCase();
+                        String updateType = updateOriginalSlot ? "" : " (no slot update)";
+                        InventoryUtils.sendDebugMessage(client, "[Bow - " + modeName + updateType + "] Moved " + arrowName + " to offhand, original item to slot " + arrowSlot);
+                    } catch (Exception e) {
+                        String modeName = cfg.ammoMode.toString().toLowerCase();
+                        String updateType = updateOriginalSlot ? "" : " (no slot update)";
+                        InventoryUtils.sendDebugMessage(client, "[Bow - " + modeName + updateType + "] Moved arrow to offhand, original item to slot " + arrowSlot);
+                    }
                 }
             }
         } else {
@@ -440,10 +448,15 @@ public class OffhandHandler {
                 success = InventoryUtils.moveItemToOffhandNoUpdate(client, player, ammoSlot);
             }
             
-            if (success && cfg.debugLogging) {
-                String modeName = cfg.ammoMode.toString().toLowerCase();
-                String updateType = updateOriginalSlot ? "" : " (no slot update)";
-                InventoryUtils.sendDebugMessage(client, "[Crossbow - " + modeName + updateType + "] Moved " + ammoType + " to offhand, original item to slot " + ammoSlot);
+            if (success) {
+                // Play sound cue if enabled
+                playSwitchSound(client, "rocket"); // Using rocket sound type for crossbow ammo
+                
+                if (cfg.debugLogging) {
+                    String modeName = cfg.ammoMode.toString().toLowerCase();
+                    String updateType = updateOriginalSlot ? "" : " (no slot update)";
+                    InventoryUtils.sendDebugMessage(client, "[Crossbow - " + modeName + updateType + "] Moved " + ammoType + " to offhand, original item to slot " + ammoSlot);
+                }
             }
         } else {
             if (cfg.debugLogging) {
@@ -492,5 +505,91 @@ public class OffhandHandler {
         } catch (Exception e) {
             ArchersOffhand.LOGGER.error("[Restoration] Error during item restoration: " + e.getMessage(), e);
         }
+    }
+    
+    /**
+     * Play a sound effect for ammo switching events
+     */
+    private static void playSwitchSound(MinecraftClient client, String soundType) {
+        ArchersOffhandConfig cfg = ConfigManager.CONFIG;
+        if (cfg == null || !cfg.enableSoundCues) return;
+        
+        if (client.player != null) {
+            // Play a generic switching sound - can be customized based on soundType
+            client.player.playSound(
+                net.minecraft.sound.SoundEvents.BLOCK_LEVER_CLICK, // Using a simple, common sound
+                0.5F, // volume
+                soundType.equals("arrow") ? 1.0F : 1.2F // pitch - slightly different for arrows vs rockets
+            );
+        }
+    }
+    
+    /**
+     * Check for low ammo and send alerts if thresholds are met
+     */
+    private static void checkLowAmmoAlerts(MinecraftClient client, PlayerEntity player, ArchersOffhandConfig cfg) {
+        if (client.player == null || cfg == null || !cfg.enableLowAmmoWarnings) return;
+        
+        // Count arrows and rockets in inventory
+        int arrowCount = countArrows(player);
+        int rocketCount = countRockets(player);
+        
+        // Check if below thresholds and send alerts
+        if (arrowCount <= cfg.lowArrowThreshold && cfg.lowArrowThreshold > 0) {
+            InventoryUtils.sendDebugMessage(client, "[Alert] Low on arrows: " + arrowCount + " remaining!");
+        }
+        
+        if (rocketCount <= cfg.lowRocketThreshold && cfg.lowRocketThreshold > 0) {
+            InventoryUtils.sendDebugMessage(client, "[Alert] Low on rockets: " + rocketCount + " remaining!");
+        }
+    }
+    
+    /**
+     * Count all special arrows in player's inventory
+     */
+    private static int countArrows(PlayerEntity player) {
+        if (player == null || player.getInventory() == null) return 0;
+        
+        var inv = player.getInventory();
+        int count = 0;
+        boolean shouldScanHotbar = ConfigManager.CONFIG != null ? ConfigManager.CONFIG.scanHotbar : false;
+        
+        // If scanning hotbar, start from slot 0, otherwise start from slot 9 (skip hotbar)
+        int startIndex = shouldScanHotbar ? 0 : 9;
+        int endIndex = 36; // Total inventory slots to scan (hotbar + main inventory)
+        
+        for (int i = startIndex; i < endIndex; i++) {
+            ItemStack stack = inv.getStack(i);
+            if (!stack.isEmpty() && stack.getItem() instanceof net.minecraft.item.ArrowItem) {
+                String itemId = net.minecraft.registry.Registries.ITEM.getId(stack.getItem()).toString();
+                if (itemId.contains("spectral") || itemId.contains("tipped")) {
+                    count += stack.getCount();
+                }
+            }
+        }
+        return count;
+    }
+    
+    /**
+     * Count all rockets in player's inventory
+     */
+    private static int countRockets(PlayerEntity player) {
+        if (player == null || player.getInventory() == null) return 0;
+        
+        var inv = player.getInventory();
+        int count = 0;
+        boolean shouldScanHotbar = ConfigManager.CONFIG != null ? ConfigManager.CONFIG.scanHotbar : false;
+        
+        // If scanning hotbar, start from slot 0, otherwise start from slot 9 (skip hotbar)
+        int startIndex = shouldScanHotbar ? 0 : 9;
+        int endIndex = 36; // Total inventory slots to scan (hotbar + main inventory)
+        
+        for (int i = startIndex; i < endIndex; i++) {
+            ItemStack stack = inv.getStack(i);
+            if (!stack.isEmpty() && stack.isOf(net.minecraft.item.Items.FIREWORK_ROCKET)) {
+                count += stack.getCount();
+            }
+        }
+        return count;
     }
 }
